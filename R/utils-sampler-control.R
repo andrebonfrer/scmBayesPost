@@ -20,7 +20,11 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
 
     # tau prior
     a_sigma_tau_prior = 2,
-    b_sigma_tau_prior = 2
+    b_sigma_tau_prior = 2,
+
+    # how the moderator sampler draws gamma: "marginal" (unit coefficients integrated out)
+    # or "conditional" (given the unit coefficients, the scheme up to 0.4.9)
+    gamma_draw = "marginal"
   )
 
   if (is.null(control)) return(defaults)
@@ -36,5 +40,10 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
     )
   }
 
-  utils::modifyList(defaults, control)
+  out <- utils::modifyList(defaults, control)
+  if (!is.character(out$gamma_draw) || length(out$gamma_draw) != 1L ||
+      !out$gamma_draw %in% c("marginal", "conditional")) {
+    stop("control$gamma_draw must be \"marginal\" or \"conditional\".", call. = FALSE)
+  }
+  out
 }

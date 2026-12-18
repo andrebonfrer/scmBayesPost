@@ -36,7 +36,10 @@ rMVNormCovariance <- function(n = 1L, mu, Sigma, jitter = 1e-8, max_tries = 6L) 
   L <- safe_chol(Sigma, jitter = jitter, max_tries = max_tries)
 
   Z <- matrix(stats::rnorm(n * p), nrow = n, ncol = p)
-  X <- sweep(Z %*% t(L), 2, mu, FUN = "+") # L is upper-tri from chol; using t(L) gives lower
+  # chol() returns the upper-triangular R with Sigma = R'R. A row of Z %*% L is z'R, that is
+  # x = R'z as a column, whose covariance is R'R = Sigma. (Up to 0.4.9 this line used t(L),
+  # which gives x = Rz with covariance RR', not Sigma, whenever Sigma is not diagonal.)
+  X <- sweep(Z %*% L, 2, mu, FUN = "+")
   if (n == 1L) return(as.numeric(X))
   X
 }

@@ -13,7 +13,13 @@ gibbs_postscm(gdata, n_iter = 1000, burn_in = 500, control = NULL)
 
 \item{burn_in}{Integer. Burn-in iterations discarded.}
 
-\item{control}{Optional list of prior/control parameters.}
+\item{control}{Optional list of prior/control parameters: \code{Sigma_gamma_prior},
+\code{mu_gamma_prior}, \code{a_sigma_alpha_prior}, \code{b_sigma_alpha_prior}, \code{a_sigma_tau_prior},
+\code{b_sigma_tau_prior}, and \code{gamma_draw}: how the moderator sampler draws the second-level
+coefficients, \code{"marginal"} (default: with the unit coefficients integrated out, which
+mixes well whatever the size of tau) or \code{"conditional"} (given the unit coefficients, the
+scheme up to 0.4.9; its draws of the level of the effects are almost perfectly
+autocorrelated when tau is small next to the sampling error of a unit's effect).}
 }
 \value{
 List of posterior draw matrices.
