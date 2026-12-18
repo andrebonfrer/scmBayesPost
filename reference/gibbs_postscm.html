@@ -17,7 +17,7 @@
       </button>
       <span class="navbar-brand">
         <a class="navbar-link" href="../index.html">scmBayesPost</a>
-        <span class="version label label-default" data-toggle="tooltip" data-placement="bottom" title="">0.4.9</span>
+        <span class="version label label-default" data-toggle="tooltip" data-placement="bottom" title="">0.4.10</span>
       </span>
     </div>
 
@@ -67,7 +67,13 @@
 
 
 <dt id="arg-control">control<a class="anchor" aria-label="anchor" href="#arg-control"></a></dt>
-<dd><p>Optional list of prior/control parameters.</p></dd>
+<dd><p>Optional list of prior/control parameters: <code>Sigma_gamma_prior</code>,
+<code>mu_gamma_prior</code>, <code>a_sigma_alpha_prior</code>, <code>b_sigma_alpha_prior</code>, <code>a_sigma_tau_prior</code>,
+<code>b_sigma_tau_prior</code>, and <code>gamma_draw</code>: how the moderator sampler draws the second-level
+coefficients, <code>"marginal"</code> (default: with the unit coefficients integrated out, which
+mixes well whatever the size of tau) or <code>"conditional"</code> (given the unit coefficients, the
+scheme up to 0.4.9; its draws of the level of the effects are almost perfectly
+autocorrelated when tau is small next to the sampling error of a unit's effect).</p></dd>
 
 </dl></div>
     <div id="value">
