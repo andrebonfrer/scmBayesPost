@@ -1,3 +1,41 @@
+# scmBayesPost 0.4.10
+
+- **Fix: `rMVNormCovariance()` drew from the wrong covariance.** It multiplied the standard
+  normals by the transpose of the upper Cholesky factor, so a draw had covariance `R R'`
+  where `Sigma = R'R`. The two agree only when `Sigma` is diagonal. Every release up to
+  0.4.9 is affected. The function draws the second-level coefficients (`gamma`) in
+  `gibbs_sampling_moderators()` and `gibbs_sampling_selection_moderators()` and the
+  selection coefficients (`delta`) in both selection samplers, so with two or more columns
+  in the moderator matrix the posterior of those coefficients had the right conditional
+  mean and the wrong spread and correlations: the first column (the intercept) was drawn
+  at least as wide as it should be, the last column no wider than it should be (with its
+  conditional instead of its marginal variance), and the columns in between either way, so
+  the order of the terms in the formula decided which coefficients were hit. Unit-level
+  coefficients are drawn by a
+  separate routine that was correct; they and the spread parameter were affected only
+  through their dependence on `gamma`. Models with an intercept-only second level are not
+  affected. Results that report moderator coefficients, or any combination of them, should
+  be re-estimated.
+- **The moderator sampler draws the second-level coefficients jointly with the unit
+  coefficients.** `gibbs_sampling_moderators()` now draws `gamma` given `tau` and `sigma2`
+  with the unit coefficients integrated out, and then the unit coefficients given `gamma`
+  (`control$gamma_draw = "marginal"`, the new default). The posterior is the same as before;
+  what changes is how well the chain covers it. The scheme up to 0.4.9, kept as
+  `gamma_draw = "conditional"`, draws the unit coefficients given `gamma` and `gamma` given
+  them, which moves the level of the unit effects by about `tau / sqrt(J0)` per iteration.
+  When `tau` is small next to the sampling error of a unit's effect (an outcome with little
+  heterogeneity, or one on a scale where the inverse-gamma prior of `tau^2` is tight), the
+  draws of the average effect were then almost perfectly autocorrelated: a chain of 1,000
+  draws had an effective sample size of a handful, its mean depended on the seed and its
+  interval was far too narrow. This also applied to a second level with an intercept only.
+  With the marginal draw the same cases have an autocorrelation near zero and seeds agree.
+  The selection samplers are unchanged in this respect.
+- New tests: the generator reproduces a given covariance; the second-level draws have the
+  covariance their conditional distribution states; the marginal distribution of `gamma`
+  equals the one computed from the joint posterior by brute force; both schemes give the
+  same posterior where both mix; where `tau` is small the marginal scheme mixes and three
+  seeds agree while the conditional scheme does not.
+
 # scmBayesPost 0.4.9
 
 - The conditional likelihood (`prepare_data_general(likelihood = "conditional")`) accepts

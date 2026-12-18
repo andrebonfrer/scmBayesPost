@@ -7,6 +7,16 @@
 gibbs_sampling_moderators(gdata, n_iter = 1000, burn_in = 500, control = NULL)
 }
 \description{
-Gibbs sampler — second-stage moderators, no first stage
+Each iteration draws the second-level coefficients gamma, the unit coefficients beta, the
+residual variance sigma2 and the dispersions tau. With \code{control$gamma_draw = "marginal"}
+(the default from 0.4.10) gamma is drawn given tau and sigma2 with the unit coefficients
+integrated out, and the unit coefficients are then drawn given gamma: one draw of
+(gamma, beta) from their joint conditional distribution. With \code{"conditional"} (the scheme
+up to 0.4.9) the unit coefficients are drawn given the previous gamma and gamma given
+them. Both have the same posterior. The conditional scheme moves the level of the unit
+effects by about tau / sqrt(J0) per iteration, so when tau is small next to the sampling
+error of a unit's effect its draws are almost perfectly autocorrelated and a chain of
+ordinary length covers a sliver of the posterior; the marginal scheme does not have this
+dependence.
 }
 \keyword{internal}

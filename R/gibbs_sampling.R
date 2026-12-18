@@ -33,14 +33,18 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
     b_sigma_tau_prior   = 2,
     mu_delta_prior      = NULL,
     Sigma_delta_prior   = NULL,
-    sigma2_rho_prior    = 10
+    sigma2_rho_prior    = 10,
+    gamma_draw          = "marginal"
   )
   if (is.null(control)) return(defaults)
   unknown <- setdiff(names(control), names(defaults))
   if (length(unknown) > 0)
     stop(sprintf("Unknown control parameter(s): %s",
                  paste(unknown, collapse = ", ")), call. = FALSE)
-  utils::modifyList(defaults, control)
+  out <- utils::modifyList(defaults, control)
+  if (!is.character(out$gamma_draw) || length(out$gamma_draw) != 1L || !out$gamma_draw %in% c("marginal", "conditional"))
+    stop("control$gamma_draw must be \"marginal\" or \"conditional\".", call. = FALSE)
+  out
 }
 
 
@@ -96,6 +100,40 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
     else as.numeric(crossprod(Xj, wj * yj))
   }
   XtWy
+}
+
+
+# -----------------------------------------------------------------------------
+#' Per-unit terms of the distribution of gamma with the unit coefficients integrated out
+#'
+#' With beta_j ~ N(e_k z_j'gamma, diag(tau^2)) and y_j | beta_j ~ N(X_j beta_j, sigma2 W_j^-1),
+#' integrating beta_j out leaves, as a function of mu_j = z_j'gamma,
+#' exp(mu_j d_j - mu_j^2 c_j / 2) with
+#' c_j = 1/tau_k^2 - \[A_j^-1\]_kk / tau_k^4 and d_j = \[A_j^-1 X_j'W_j y_j\]_k / (sigma2 tau_k^2),
+#' where A_j = X_j'W_j X_j / sigma2 + diag(1/tau^2) is the posterior precision of beta_j.
+#' For K = 1 this is c_j = 1 / (v_j + tau^2) with v_j the sampling variance of the unit's
+#' estimate: the precision with which unit j informs the second level.
+#'
+#' @inheritParams .sample_beta_units
+#' @param k_tr Integer. Position of the treatment coefficient.
+#' @return List with numeric vectors `c` and `d`, each of length J0.
+#' @keywords internal
+.unit_marginal_stats <- function(XtWX, XtWy, tau, sigma2, K, J0, k_tr) {
+  tau_inv2 <- 1 / tau^2
+  cc <- numeric(J0); dd <- numeric(J0)
+  for (j in seq_len(J0)) {
+    if (K == 1L) {
+      a_j <- 1 / (XtWX[[j]] / sigma2 + tau_inv2)
+      h_j <- a_j * XtWy[[j]] / sigma2
+    } else {
+      Ai_j <- chol2inv(chol(XtWX[[j]] / sigma2 + diag(tau_inv2, K)))
+      a_j  <- Ai_j[k_tr, k_tr]
+      h_j  <- sum(Ai_j[k_tr, ] * XtWy[[j]]) / sigma2
+    }
+    cc[j] <- tau_inv2[k_tr] - a_j * tau_inv2[k_tr]^2
+    dd[j] <- h_j * tau_inv2[k_tr]
+  }
+  list(c = pmax(cc, 0), d = dd)
 }
 
 
@@ -187,7 +225,13 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
 #' @param gdata   Output from prepare_data_general().
 #' @param n_iter  Integer. Total Gibbs iterations.
 #' @param burn_in Integer. Burn-in iterations discarded.
-#' @param control Optional list of prior/control parameters.
+#' @param control Optional list of prior/control parameters: `Sigma_gamma_prior`,
+#'   `mu_gamma_prior`, `a_sigma_alpha_prior`, `b_sigma_alpha_prior`, `a_sigma_tau_prior`,
+#'   `b_sigma_tau_prior`, and `gamma_draw`: how the moderator sampler draws the second-level
+#'   coefficients, `"marginal"` (default: with the unit coefficients integrated out, which
+#'   mixes well whatever the size of tau) or `"conditional"` (given the unit coefficients, the
+#'   scheme up to 0.4.9; its draws of the level of the effects are almost perfectly
+#'   autocorrelated when tau is small next to the sampling error of a unit's effect).
 #'
 #' @return List of posterior draw matrices.
 #' @export
@@ -291,10 +335,23 @@ gibbs_sampling_simple <- function(gdata, n_iter = 1000, burn_in = 500,
 
 # =============================================================================
 #' Gibbs sampler — second-stage moderators, no first stage
+#'
+#' Each iteration draws the second-level coefficients gamma, the unit coefficients beta, the
+#' residual variance sigma2 and the dispersions tau. With `control$gamma_draw = "marginal"`
+#' (the default from 0.4.10) gamma is drawn given tau and sigma2 with the unit coefficients
+#' integrated out, and the unit coefficients are then drawn given gamma: one draw of
+#' (gamma, beta) from their joint conditional distribution. With `"conditional"` (the scheme
+#' up to 0.4.9) the unit coefficients are drawn given the previous gamma and gamma given
+#' them. Both have the same posterior. The conditional scheme moves the level of the unit
+#' effects by about tau / sqrt(J0) per iteration, so when tau is small next to the sampling
+#' error of a unit's effect its draws are almost perfectly autocorrelated and a chain of
+#' ordinary length covers a sliver of the posterior; the marginal scheme does not have this
+#' dependence.
 #' @keywords internal
 gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
                                       control = NULL) {
   ctrl <- resolve_sampler_control(control, has_Z = TRUE)
+  gamma_draw <- ctrl$gamma_draw
 
   X_list <- gdata$X_list
   y_list <- gdata$y_list
@@ -333,6 +390,18 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
 
   for (iter in seq_len(n_iter)) {
 
+    XtWy <- .compute_XtWy_units(X_list, w_list, y_list, K, J0)
+
+    # gamma given tau and sigma2, the unit coefficients integrated out
+    if (gamma_draw == "marginal") {
+      ms      <- .unit_marginal_stats(XtWX, XtWy, tau, sigma2, K, J0, k_tr)
+      V_gamma <- solve(crossprod(Z * ms$c, Z) + Sigma_gamma_prior_inv)
+      rhs     <- as.numeric(crossprod(Z, ms$d)) +
+        as.numeric(Sigma_gamma_prior_inv %*% mu_gamma_prior)
+      gamma   <- rMVNormCovariance(1, mu = as.numeric(V_gamma %*% rhs),
+                                   Sigma = V_gamma)
+    }
+
     # Moderator prior mean: per-unit, only treatment covariate k_tr gets z_j'gamma
     z_gamma <- as.numeric(Z %*% gamma)   # [J0]
     pm_list <- lapply(seq_len(J0), function(j) {
@@ -340,18 +409,19 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
     })
 
     # beta with moderator prior mean
-    XtWy <- .compute_XtWy_units(X_list, w_list, y_list, K, J0)
     beta_bd <- .sample_beta_units(XtWX, XtWy, tau, sigma2, K, J0,
                                   prior_mean = pm_list)
-
-    # gamma
     bmat    <- matrix(beta_bd, ncol = K, byrow = TRUE)
     beta_tr <- bmat[, k_tr]
-    V_gamma <- solve(crossprod(Z) / tau[k_tr]^2 + Sigma_gamma_prior_inv)
-    rhs     <- as.numeric(crossprod(Z, beta_tr)) / tau[k_tr]^2 +
-      as.numeric(Sigma_gamma_prior_inv %*% mu_gamma_prior)
-    gamma   <- rMVNormCovariance(1, mu = as.numeric(V_gamma %*% rhs),
-                                 Sigma = V_gamma)
+
+    # gamma given the unit coefficients (the scheme up to 0.4.9)
+    if (gamma_draw == "conditional") {
+      V_gamma <- solve(crossprod(Z) / tau[k_tr]^2 + Sigma_gamma_prior_inv)
+      rhs     <- as.numeric(crossprod(Z, beta_tr)) / tau[k_tr]^2 +
+        as.numeric(Sigma_gamma_prior_inv %*% mu_gamma_prior)
+      gamma   <- rMVNormCovariance(1, mu = as.numeric(V_gamma %*% rhs),
+                                   Sigma = V_gamma)
+    }
 
     # sigma2
     wss    <- .compute_wss(X_list, w_list, y_list, beta_bd, K, J0)
