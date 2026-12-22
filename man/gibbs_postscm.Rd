@@ -19,11 +19,66 @@ gibbs_postscm(gdata, n_iter = 1000, burn_in = 500, control = NULL)
 coefficients, \code{"marginal"} (default: with the unit coefficients integrated out, which
 mixes well whatever the size of tau) or \code{"conditional"} (given the unit coefficients, the
 scheme up to 0.4.9; its draws of the level of the effects are almost perfectly
-autocorrelated when tau is small next to the sampling error of a unit's effect).}
+autocorrelated when tau is small next to the sampling error of a unit's effect).
+\code{Sigma_gamma_prior} is the prior variance of the second-level coefficients (one number, or
+one per column of the moderator matrix), or \code{"scaled"}: the square of \code{gamma_scale}
+(default 10) times the data's scale for the treatment coefficient, see the section below.
+\verb{a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0} gives the residual variance the prior
+1 / sigma2, which has no scale. For the dispersions tau: \code{tau_prior}, \code{tau_scale} and
+\code{tau_draw}.}
 }
 \value{
-List of posterior draw matrices.
+List of posterior draw matrices. Without a selection stage also \code{tau_prior}: a list
+with the prior family (\code{prior}), the way tau was drawn (\code{draw}) and the half-Cauchy scales
+(\code{scale}, \code{NULL} under the inverse-gamma prior); with moderators also \code{gamma_prior_sd},
+the prior standard deviation of the second-level coefficients that was used.
 }
 \description{
 Gibbs sampler dispatcher
 }
+\section{The prior on the dispersions}{
+
+Each unit-level coefficient k has a dispersion tau_k: the standard deviation of the units'
+coefficients around their prior mean (zero, or for the treatment coefficient what the
+moderators predict).
+
+\code{tau_prior = "inverse-gamma"} (the default, as before) puts an inverse gamma
+(\code{a_sigma_tau_prior}, \code{b_sigma_tau_prior}) on tau_k^2. Its scale is in the units of the
+outcome and is the same for every coefficient, so it means different things for different
+outcomes. With J0 units it keeps the posterior mean of tau_k^2 above about
+b / (a - 1 + J0 / 2) whatever the data say, which for an outcome measured in small units can
+be many times the dispersion the data support; the second-level intervals are then too wide.
+
+\code{tau_prior = "half-cauchy"} puts a half-Cauchy prior on tau_k itself, with a scale per
+coefficient: \code{tau_scale} (one number, or one per coefficient), or, when that is \code{NULL}, the
+standard deviation across units of each unit's own weighted least-squares estimate of the
+coefficient. That standard deviation is an upper bound on tau_k in the coefficient's own
+units, so the prior is close to flat over the values tau_k can take, has no floor, and does
+not depend on the units of the outcome. The scales used are returned as \code{tau_prior$scale}.
+
+\code{tau_draw} says how tau_k is drawn. \code{"conditional"} draws it given the unit coefficients
+(the scheme up to 0.4.10, and the default with the inverse-gamma prior, so that existing
+fits are reproduced). When tau_k is small next to the sampling error of a unit's
+coefficient, that draw is tied to the current scatter of the unit coefficients and moves by
+a few percent per iteration: a chain of ordinary length does not cover its posterior.
+\code{"marginal"} (the default with the half-Cauchy prior, and available with the inverse-gamma
+prior) draws tau_k with coefficient k of every unit integrated out, by slice sampling on
+log(tau_k^2), and then draws that coefficient again given the new tau_k. Both schemes have
+the same posterior. The samplers with a selection stage keep the conditional draw and the
+inverse-gamma prior.
+}
+
+\section{Priors that do not depend on the units of the outcome}{
+
+The defaults are in the outcome's own units: the inverse gamma on tau^2, the normal prior on
+the second-level coefficients (\code{Sigma_gamma_prior}, a variance) and the inverse gamma (2, 2)
+on sigma2. A prior that is vague for one outcome is informative for another: a prior variance
+of 1000 is flat for a coefficient of a few hundredths and shrinks one whose standard error is
+20 by more than a quarter, and the inverse gamma (2, 2) on sigma2 matters once the residual
+variance times the number of observations is not large next to 4.
+\code{control = list(tau_prior = "half-cauchy", Sigma_gamma_prior = "scaled", a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0)} takes every scale from the data: the same
+model for an outcome and for a multiple of it. \code{"scaled"} assumes moderators on a unit scale
+(standardised, or 0/1): a coefficient of ten times the spread of the units' own estimates
+is then far beyond what the data could support.
+}
+

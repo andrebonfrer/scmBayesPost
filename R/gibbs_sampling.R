@@ -181,6 +181,171 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
 
 
 # -----------------------------------------------------------------------------
+#' Scales for the half-Cauchy prior on the dispersions, taken from the data
+#'
+#' For each unit-level coefficient, the standard deviation across units of the unit's own
+#' weighted least-squares estimate. Those estimates scatter by their sampling error on top of
+#' the dispersion itself, so this is an upper bound on tau in the units of the coefficient: a
+#' half-Cauchy prior with this scale is close to flat over the values tau can take and does not
+#' pull it up or down. Units whose own design is singular are left out. A coefficient for which
+#' fewer than three units give an estimate, or all estimates coincide, gets the scale 1.
+#'
+#' @inheritParams .sample_beta_units
+#' @return Numeric vector of length K.
+#' @keywords internal
+.tau_auto_scale <- function(XtWX, XtWy, K, J0) {
+  est <- matrix(NA_real_, J0, K)
+  for (j in seq_len(J0)) {
+    if (K == 1L) {
+      if (is.finite(XtWX[[j]]) && XtWX[[j]] > 0) est[j, 1L] <- XtWy[[j]] / XtWX[[j]]
+    } else {
+      S <- XtWX[[j]]
+      if (all(is.finite(S)) && rcond(S) > 1e-10) est[j, ] <- solve(S, XtWy[[j]])
+    }
+  }
+  out <- apply(est, 2L, function(v) {
+    v <- v[is.finite(v)]
+    s <- if (length(v) >= 3L) stats::sd(v) else NA_real_
+    if (is.finite(s) && s > 0) s else 1
+  })
+  as.numeric(out)
+}
+
+
+# -----------------------------------------------------------------------------
+#' Log prior density of u = log(tau^2), up to a constant
+#'
+#' Half-Cauchy(A) on tau: u / 2 - log(1 + exp(u) / A^2). Inverse gamma (a, b) on tau^2:
+#' -a u - b exp(-u). Both include the Jacobian of the change of variable.
+#' @keywords internal
+.tau_logprior <- function(prior, a = NULL, b = NULL, scale = NULL) {
+  if (prior == "half-cauchy") {
+    A2 <- scale^2
+    function(u) u / 2 - log1p(exp(u) / A2)
+  } else {
+    function(u) -a * u - b * exp(-u)
+  }
+}
+
+
+# -----------------------------------------------------------------------------
+#' One draw from a density on the line by slice sampling
+#'
+#' Stepping out and shrinkage (Neal, 2003, Annals of Statistics 31, 705-767). `f` is the log
+#' density up to a constant; `x0` the current value, which must have a finite `f`.
+#' @keywords internal
+.slice_sample_1d <- function(f, x0, w = 1.5, m = 40L, lower = -Inf, upper = Inf) {
+  y <- f(x0) - stats::rexp(1L)
+  L <- x0 - stats::runif(1L) * w
+  R <- L + w
+  J <- floor(stats::runif(1L) * m)
+  K <- (m - 1L) - J
+  while (J > 0 && L > lower && f(L) > y) { L <- L - w; J <- J - 1L }
+  while (K > 0 && R < upper && f(R) > y) { R <- R + w; K <- K - 1L }
+  L <- max(L, lower); R <- min(R, upper)
+  for (i in seq_len(200L)) {
+    x1 <- stats::runif(1L, L, R)
+    if (f(x1) >= y) return(x1)
+    if (x1 < x0) L <- x1 else R <- x1
+  }
+  x0
+}
+
+
+# -----------------------------------------------------------------------------
+#' Draw one dispersion with its coefficient integrated out, then the coefficient
+#'
+#' Given the other coefficients of each unit, sigma2 and the prior mean `m_j` of coefficient k,
+#' the data inform `beta_jk` through `exp(q_j * beta - p_j * beta^2 / 2)`, where `p_j` is
+#' element (k, k) of `X_j'W_j X_j` divided by sigma2, and `q_j` is element k of `X_j'W_j y_j`
+#' minus the sum over the other coefficients l of element (k, l) of `X_j'W_j X_j` times
+#' `beta_jl`, divided by sigma2. Integrating `beta_jk ~ N(m_j, tau_k^2)` out leaves, as a
+#' function of `t = tau_k^2`, the term
+#' `(1 + p_j t)^(-1/2) * exp((q_j^2 t + 2 q_j m_j - p_j m_j^2) / (2 (1 + p_j t)))` per unit,
+#' which is finite and smooth down to t = 0. tau_k^2 is drawn from the product of these terms
+#' and its prior by slice sampling on log(tau_k^2), and beta_.k is then drawn given the new
+#' tau_k: one draw of the pair (tau_k, beta_.k) from their joint conditional distribution.
+#' Unlike the draw of tau_k given beta_.k, this does not tie tau_k to the current scatter of
+#' the unit coefficients, which is what makes that draw crawl when tau_k is small next to the
+#' sampling error of a unit's coefficient.
+#'
+#' @param k        Integer. The coefficient.
+#' @param bmat     \[J0 x K\] matrix of current unit coefficients.
+#' @param tau_k    Current tau_k.
+#' @param sigma2   Current sigma2.
+#' @param m        Prior mean of coefficient k: a vector of length J0, or 0.
+#' @param Sarr     \[J0 x K x K\] array of X_j'W_j X_j.
+#' @param XtWy_mat \[J0 x K\] matrix of X_j'W_j y_j.
+#' @param logprior Function of u = log(tau_k^2), from `.tau_logprior()`.
+#' @return List with `tau` (scalar) and `beta` (length J0, the new column k of `bmat`).
+#' @keywords internal
+.tau_block_marginal <- function(k, bmat, tau_k, sigma2, m, Sarr, XtWy_mat, logprior) {
+  tm <- .tau_unit_terms(k, bmat, sigma2, m, Sarr, XtWy_mat)
+  lp <- function(u) .tau_marginal_loglik(exp(u), tm) + logprior(u)
+  u0 <- min(max(2 * log(tau_k), -79), 79)
+  u  <- .slice_sample_1d(lp, u0, lower = -80, upper = 80)
+  t2 <- exp(u)
+  prec <- tm$p + 1 / t2
+  list(tau = exp(u / 2), beta = (tm$q + m / t2) / prec + stats::rnorm(nrow(bmat)) / sqrt(prec))
+}
+
+# p_j and q_j of the unit's information on coefficient k given its other coefficients, and the
+# two per-unit terms of the marginal likelihood of tau_k^2 that do not change with it.
+.tau_unit_terms <- function(k, bmat, sigma2, m, Sarr, XtWy_mat) {
+  J0 <- nrow(bmat); K <- ncol(bmat)
+  skk <- Sarr[, k, k]
+  p <- skk / sigma2
+  cross <- if (K == 1L) 0 else rowSums(matrix(Sarr[, k, ], J0, K) * bmat) - skk * bmat[, k]
+  q <- (XtWy_mat[, k] - cross) / sigma2
+  list(p = p, q = q, A = q^2, B = 2 * q * m - p * m^2)
+}
+
+# Log of the likelihood of t2 = tau_k^2 with coefficient k integrated out, up to a constant.
+.tau_marginal_loglik <- function(t2, tm) {
+  den <- 1 + tm$p * t2
+  sum(-0.5 * log(den) + 0.5 * (tm$A * t2 + tm$B) / den)
+}
+
+
+# -----------------------------------------------------------------------------
+#' Stop where the half-Cauchy prior and the marginal draw of tau are not available
+#' @keywords internal
+.tau_default_only <- function(ctrl) {
+  if (ctrl$tau_prior != "inverse-gamma" || ctrl$tau_draw != "conditional")
+    stop("The samplers with a selection stage draw tau given the unit coefficients, under the ",
+         "inverse-gamma prior: control$tau_prior = \"half-cauchy\" and control$tau_draw = ",
+         "\"marginal\" are for the samplers without a first stage.", call. = FALSE)
+  if (identical(ctrl$Sigma_gamma_prior, "scaled"))
+    stop("control$Sigma_gamma_prior = \"scaled\" is for the moderator sampler without a first stage: ",
+         "give the prior variance as a number here.", call. = FALSE)
+  invisible(NULL)
+}
+
+
+# -----------------------------------------------------------------------------
+#' What the marginal draw of tau needs, computed once
+#' @keywords internal
+.tau_setup <- function(ctrl, XtWX, XtWy, K, J0, Xcols = NULL) {
+  out <- list(prior = ctrl$tau_prior, draw = ctrl$tau_draw, scale = NULL)
+  if (ctrl$tau_prior == "half-cauchy") {
+    sc <- if (is.null(ctrl$tau_scale)) .tau_auto_scale(XtWX, XtWy, K, J0) else as.numeric(ctrl$tau_scale)
+    if (!length(sc) %in% c(1L, K))
+      stop(sprintf("control$tau_scale has %d values: give one, or one per unit-level coefficient (%d).",
+                   length(sc), K), call. = FALSE)
+    out$scale <- stats::setNames(rep_len(sc, K), Xcols)
+  }
+  if (ctrl$tau_draw == "marginal") {
+    out$Sarr <- array(0, c(J0, K, K))
+    for (j in seq_len(J0)) out$Sarr[j, , ] <- XtWX[[j]]
+    out$XtWy_mat <- matrix(unlist(XtWy), J0, K, byrow = TRUE)
+    out$logprior <- lapply(seq_len(K), function(k)
+      .tau_logprior(ctrl$tau_prior, ctrl$a_sigma_tau_prior, ctrl$b_sigma_tau_prior, out$scale[k]))
+  }
+  out
+}
+
+
+# -----------------------------------------------------------------------------
 #' Weighted sum of squared residuals (for sigma2 update)
 #' @keywords internal
 .compute_wss <- function(X_list, w_list, y_list, beta_bd, K, J0,
@@ -232,8 +397,60 @@ resolve_sampler_control <- function(control = NULL, has_Z = FALSE) {
 #'   mixes well whatever the size of tau) or `"conditional"` (given the unit coefficients, the
 #'   scheme up to 0.4.9; its draws of the level of the effects are almost perfectly
 #'   autocorrelated when tau is small next to the sampling error of a unit's effect).
+#'   `Sigma_gamma_prior` is the prior variance of the second-level coefficients (one number, or
+#'   one per column of the moderator matrix), or `"scaled"`: the square of `gamma_scale`
+#'   (default 10) times the data's scale for the treatment coefficient, see the section below.
+#'   `a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0` gives the residual variance the prior
+#'   1 / sigma2, which has no scale. For the dispersions tau: `tau_prior`, `tau_scale` and
+#'   `tau_draw`.
 #'
-#' @return List of posterior draw matrices.
+#' @section The prior on the dispersions:
+#' Each unit-level coefficient k has a dispersion tau_k: the standard deviation of the units'
+#' coefficients around their prior mean (zero, or for the treatment coefficient what the
+#' moderators predict).
+#'
+#' `tau_prior = "inverse-gamma"` (the default, as before) puts an inverse gamma
+#' (`a_sigma_tau_prior`, `b_sigma_tau_prior`) on tau_k^2. Its scale is in the units of the
+#' outcome and is the same for every coefficient, so it means different things for different
+#' outcomes. With J0 units it keeps the posterior mean of tau_k^2 above about
+#' b / (a - 1 + J0 / 2) whatever the data say, which for an outcome measured in small units can
+#' be many times the dispersion the data support; the second-level intervals are then too wide.
+#'
+#' `tau_prior = "half-cauchy"` puts a half-Cauchy prior on tau_k itself, with a scale per
+#' coefficient: `tau_scale` (one number, or one per coefficient), or, when that is `NULL`, the
+#' standard deviation across units of each unit's own weighted least-squares estimate of the
+#' coefficient. That standard deviation is an upper bound on tau_k in the coefficient's own
+#' units, so the prior is close to flat over the values tau_k can take, has no floor, and does
+#' not depend on the units of the outcome. The scales used are returned as `tau_prior$scale`.
+#'
+#' `tau_draw` says how tau_k is drawn. `"conditional"` draws it given the unit coefficients
+#' (the scheme up to 0.4.10, and the default with the inverse-gamma prior, so that existing
+#' fits are reproduced). When tau_k is small next to the sampling error of a unit's
+#' coefficient, that draw is tied to the current scatter of the unit coefficients and moves by
+#' a few percent per iteration: a chain of ordinary length does not cover its posterior.
+#' `"marginal"` (the default with the half-Cauchy prior, and available with the inverse-gamma
+#' prior) draws tau_k with coefficient k of every unit integrated out, by slice sampling on
+#' log(tau_k^2), and then draws that coefficient again given the new tau_k. Both schemes have
+#' the same posterior. The samplers with a selection stage keep the conditional draw and the
+#' inverse-gamma prior.
+#'
+#' @section Priors that do not depend on the units of the outcome:
+#' The defaults are in the outcome's own units: the inverse gamma on tau^2, the normal prior on
+#' the second-level coefficients (`Sigma_gamma_prior`, a variance) and the inverse gamma (2, 2)
+#' on sigma2. A prior that is vague for one outcome is informative for another: a prior variance
+#' of 1000 is flat for a coefficient of a few hundredths and shrinks one whose standard error is
+#' 20 by more than a quarter, and the inverse gamma (2, 2) on sigma2 matters once the residual
+#' variance times the number of observations is not large next to 4.
+#' `control = list(tau_prior = "half-cauchy", Sigma_gamma_prior = "scaled",
+#' a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0)` takes every scale from the data: the same
+#' model for an outcome and for a multiple of it. `"scaled"` assumes moderators on a unit scale
+#' (standardised, or 0/1): a coefficient of ten times the spread of the units' own estimates
+#' is then far beyond what the data could support.
+#'
+#' @return List of posterior draw matrices. Without a selection stage also `tau_prior`: a list
+#'   with the prior family (`prior`), the way tau was drawn (`draw`) and the half-Cauchy scales
+#'   (`scale`, `NULL` under the inverse-gamma prior); with moderators also `gamma_prior_sd`,
+#'   the prior standard deviation of the second-level coefficients that was used.
 #' @export
 gibbs_postscm <- function(gdata,
                           n_iter  = 1000,
@@ -292,6 +509,8 @@ gibbs_sampling_simple <- function(gdata, n_iter = 1000, burn_in = 500,
   beta_bd <- numeric(K * J0)
   sigma2  <- 1
   tau     <- rep(1, K)
+  ts      <- .tau_setup(ctrl, XtWX, XtWy0, K, J0, gdata$cov$Xcols)
+  if (!is.null(ts$scale)) tau <- as.numeric(ts$scale)
 
   n_save         <- n_iter - burn_in
   beta_samples   <- matrix(0, n_save, K * J0)
@@ -312,10 +531,19 @@ gibbs_sampling_simple <- function(gdata, n_iter = 1000, burn_in = 500,
 
     # tau
     bmat <- matrix(beta_bd, ncol = K, byrow = TRUE)
-    for (k in seq_len(K))
-      tau[k] <- sqrt(1 / stats::rgamma(1,
-                                       shape = a_st + J0 / 2,
-                                       rate  = b_st + sum(bmat[, k]^2) / 2))
+    if (ts$draw == "conditional") {
+      for (k in seq_len(K))
+        tau[k] <- sqrt(1 / stats::rgamma(1,
+                                         shape = a_st + J0 / 2,
+                                         rate  = b_st + sum(bmat[, k]^2) / 2))
+    } else {
+      # each tau with its coefficient integrated out, then that coefficient given the new tau
+      for (k in seq_len(K)) {
+        blk <- .tau_block_marginal(k, bmat, tau[k], sigma2, 0, ts$Sarr, ts$XtWy_mat, ts$logprior[[k]])
+        tau[k] <- blk$tau; bmat[, k] <- blk$beta
+      }
+      beta_bd <- as.numeric(t(bmat))
+    }
 
     if (iter > burn_in) {
       s <- iter - burn_in
@@ -329,7 +557,8 @@ gibbs_sampling_simple <- function(gdata, n_iter = 1000, burn_in = 500,
   colnames(tau_samples) <- gdata$cov$Xcols
 
   list(beta_samples = beta_samples, sigma2_samples = sigma2_samples,
-       tau_samples  = tau_samples)
+       tau_samples  = tau_samples,
+       tau_prior    = list(prior = ts$prior, draw = ts$draw, scale = ts$scale))
 }
 
 
@@ -367,9 +596,6 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
 
   mu_gamma_prior <- if (is.null(ctrl$mu_gamma_prior)) rep(0, G)
   else as.numeric(ctrl$mu_gamma_prior)
-  Sigma_gamma_prior_inv <- if (length(ctrl$Sigma_gamma_prior) == 1)
-    diag(1 / ctrl$Sigma_gamma_prior, G)
-  else diag(1 / as.numeric(ctrl$Sigma_gamma_prior), G)
 
   pre   <- .precompute_unit_stats(X_list, w_list, NULL, K, J0)
   XtWX  <- pre$XtWX
@@ -379,6 +605,16 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
   gamma   <- rep(0, G)
   sigma2  <- 1
   tau     <- rep(1, K)
+  XtWy_0  <- .compute_XtWy_units(X_list, w_list, y_list, K, J0)
+  ts      <- .tau_setup(ctrl, XtWX, XtWy_0, K, J0, gdata$cov$Xcols)
+  if (!is.null(ts$scale)) tau <- as.numeric(ts$scale)
+
+  # the prior variance of gamma: given, or scaled to the data's scale for the treatment coefficient
+  gamma_var <- if (identical(ctrl$Sigma_gamma_prior, "scaled")) {
+    s_tr <- if (!is.null(ts$scale) && is.null(ctrl$tau_scale)) ts$scale[[k_tr]] else .tau_auto_scale(XtWX, XtWy_0, K, J0)[k_tr]
+    (ctrl$gamma_scale * s_tr)^2
+  } else as.numeric(ctrl$Sigma_gamma_prior)
+  Sigma_gamma_prior_inv <- diag(1 / gamma_var, G)
 
   n_save         <- n_iter - burn_in
   beta_samples   <- matrix(0, n_save, K * J0)
@@ -430,11 +666,21 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
 
     # tau — moderator-adjusted residuals for treatment covariate
     z_gamma <- as.numeric(Z %*% gamma)
-    for (k in seq_len(K)) {
-      centered <- bmat[, k] - if (k == k_tr) z_gamma else 0
-      tau[k]   <- sqrt(1 / stats::rgamma(1,
-                                         shape = a_st + J0 / 2,
-                                         rate  = b_st + sum(centered^2) / 2))
+    if (ts$draw == "conditional") {
+      for (k in seq_len(K)) {
+        centered <- bmat[, k] - if (k == k_tr) z_gamma else 0
+        tau[k]   <- sqrt(1 / stats::rgamma(1,
+                                           shape = a_st + J0 / 2,
+                                           rate  = b_st + sum(centered^2) / 2))
+      }
+    } else {
+      # each tau with its coefficient integrated out, then that coefficient given the new tau
+      for (k in seq_len(K)) {
+        blk <- .tau_block_marginal(k, bmat, tau[k], sigma2, if (k == k_tr) z_gamma else 0,
+                                   ts$Sarr, ts$XtWy_mat, ts$logprior[[k]])
+        tau[k] <- blk$tau; bmat[, k] <- blk$beta
+      }
+      beta_bd <- as.numeric(t(bmat))
     }
 
     if (iter > burn_in) {
@@ -451,7 +697,9 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
   colnames(tau_samples)   <- gdata$cov$Xcols
 
   list(beta_samples = beta_samples, gamma_samples = gamma_samples,
-       sigma2_samples = sigma2_samples, tau_samples = tau_samples)
+       sigma2_samples = sigma2_samples, tau_samples = tau_samples,
+       tau_prior = list(prior = ts$prior, draw = ts$draw, scale = ts$scale),
+       gamma_prior_sd = sqrt(gamma_var))
 }
 
 
@@ -461,6 +709,7 @@ gibbs_sampling_moderators <- function(gdata, n_iter = 1000, burn_in = 500,
 gibbs_sampling_selection <- function(gdata, n_iter = 1000, burn_in = 500,
                                      control = NULL) {
   ctrl <- resolve_sampler_control(control, has_Z = FALSE)
+  .tau_default_only(ctrl)
 
   X_list       <- gdata$X_list
   y_list       <- gdata$y_list
@@ -598,6 +847,7 @@ gibbs_sampling_selection_moderators <- function(gdata, n_iter = 1000,
                                                 burn_in = 500,
                                                 control = NULL) {
   ctrl <- resolve_sampler_control(control, has_Z = TRUE)
+  .tau_default_only(ctrl)
 
   X_list       <- gdata$X_list
   y_list       <- gdata$y_list

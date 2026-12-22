@@ -1,3 +1,46 @@
+# scmBayesPost 0.4.11
+
+- **A prior on the dispersions that does not depend on the units of the outcome.** With
+  `control = list(tau_prior = "half-cauchy")` each dispersion `tau_k` (the standard deviation
+  of the units' coefficient k around its prior mean) gets a half-Cauchy prior on `tau_k`
+  itself, with a scale per coefficient: `tau_scale`, or by default the standard deviation
+  across units of each unit's own weighted least-squares estimate, which is an upper bound
+  on `tau_k` in the coefficient's own units. The inverse gamma (`a_sigma_tau_prior`,
+  `b_sigma_tau_prior`) on `tau_k^2` stays the default. Its scale is in the units of the
+  outcome and the same for every coefficient: with `J0` units it keeps the posterior mean of
+  `tau_k^2` above about `b / (a - 1 + J0 / 2)` whatever the data say, which for an outcome in
+  small units can be many times the dispersion the data support and makes the second-level
+  intervals too wide.
+- **A draw of the dispersions that mixes when they are small.** `tau_draw = "marginal"`
+  draws `tau_k` with coefficient k of every unit integrated out (slice sampling on
+  `log(tau_k^2)`), then that coefficient given the new `tau_k`: one draw of the pair from
+  their joint conditional distribution. The draw of `tau_k` given the unit coefficients
+  (`"conditional"`, the scheme so far) is tied to their current scatter and moves by a few
+  percent per iteration when `tau_k` is small next to the sampling error of a unit's
+  coefficient, so a chain of ordinary length does not cover its posterior. Both have the
+  same posterior. `"marginal"` is the default with the half-Cauchy prior and can be chosen
+  with the inverse-gamma prior; `"conditional"` stays the default with the inverse-gamma
+  prior, so existing fits are reproduced draw for draw.
+- **The other two priors can be taken out of the outcome's units as well.**
+  `Sigma_gamma_prior = "scaled"` gives the second-level coefficients a normal prior whose
+  standard deviation is `gamma_scale` (default 10) times the data's scale for the treatment
+  coefficient, the same scale as the half-Cauchy prior takes by default. It assumes
+  moderators on a unit scale (standardised, or 0/1). A prior variance given as a number
+  (the default, 10) is in the outcome's units: 1000 is flat for a coefficient of a few
+  hundredths and pulls one with a standard error of 20 about 29% of the way to zero.
+  `a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0` gives the residual variance the prior
+  `1 / sigma2`. With `control = list(tau_prior = "half-cauchy", Sigma_gamma_prior = "scaled",
+  a_sigma_alpha_prior = 0, b_sigma_alpha_prior = 0)` every scale comes from the data, and the
+  fit of an outcome and of a multiple of it are the same model.
+- `gibbs_sampling_moderators()` and `gibbs_sampling_simple()` return `tau_prior`: the prior
+  family, the way `tau` was drawn and the half-Cauchy scales used; the first also
+  `gamma_prior_sd`, the prior standard deviation of the second-level coefficients. The
+  samplers with a selection stage keep the conditional draw, the inverse-gamma prior and a
+  numeric `Sigma_gamma_prior`, and stop with a message when asked for the others.
+- `Sigma_gamma_prior`, `gamma_scale`, `a_sigma_alpha_prior` and `b_sigma_alpha_prior` are
+  checked when the control list is resolved.
+- With the default control the draws are those of 0.4.10, number for number.
+
 # scmBayesPost 0.4.10
 
 - **Fix: `rMVNormCovariance()` drew from the wrong covariance.** It multiplied the standard
