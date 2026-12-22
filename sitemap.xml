@@ -23,6 +23,12 @@
 <url><loc>/reference/dot-rhat_single.html</loc></url>
 <url><loc>/reference/dot-sample_beta_units.html</loc></url>
 <url><loc>/reference/dot-sample_z_star.html</loc></url>
+<url><loc>/reference/dot-slice_sample_1d.html</loc></url>
+<url><loc>/reference/dot-tau_auto_scale.html</loc></url>
+<url><loc>/reference/dot-tau_block_marginal.html</loc></url>
+<url><loc>/reference/dot-tau_default_only.html</loc></url>
+<url><loc>/reference/dot-tau_logprior.html</loc></url>
+<url><loc>/reference/dot-tau_setup.html</loc></url>
 <url><loc>/reference/dot-unit_marginal_stats.html</loc></url>
 <url><loc>/reference/gibbs_binomial_probit.html</loc></url>
 <url><loc>/reference/gibbs_postscm.html</loc></url>
